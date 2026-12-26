@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta charset="UTF-8">
     <title>未習漢字チェッカー（自動読み提案＋前後文脈表示）</title>
 <meta property="og:title" content="未習漢字チェッカー（自動読み提案＋前後文脈表示）">
@@ -71,6 +72,29 @@
         #tooltip input { margin-bottom: 12px; border: 1px solid #3498db; }
         .tooltip-buttons { display: flex; gap: 10px; }
         .tooltip-buttons button { margin-top: 0; padding: 8px 12px; font-size: 0.95rem; width: auto; flex: 1; border: none; border-radius:4px; cursor: pointer; color:white; }
+
+        .panel { min-width:0; flex:1 1 320px; }
+        .result-box, td, #tooltip { overflow-wrap:anywhere; }
+        .unlearned { color:#8a3700; }
+        .context-text { color:#536575; }
+        .modal-content, #tooltip { box-sizing:border-box; max-width:calc(100vw - 24px); }
+        .modal-content { max-width:min(660px, calc(100vw - 24px)); max-height:90dvh; }
+        .edit-tools { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+        .edit-tools button { background:#fff; color:#17496b; border:1px solid #9fb9ca; padding:10px 14px; border-radius:6px; cursor:pointer; font:inherit; }
+        .edit-tools button:disabled { opacity:.5; cursor:default; }
+        #feedback, #summary { color:#264c66; font-size:.95rem; line-height:1.6; }
+        @media(max-width:760px){
+            body { margin:12px; }
+            h1 { font-size:1.25rem; }
+            .panel { padding:16px; flex-basis:100%; }
+            .modal-content { padding:14px; width:100%; }
+            .modal-content p,.modal-content h3 { margin:0 0 8px; }
+            .modal-buttons { gap:6px; margin-top:8px; }
+            .modal-buttons button { padding:9px; font-size:1rem; }
+            table { table-layout:fixed; }
+            th,td { padding:6px; }
+            .result-box { padding:12px; }
+        }
     </style>
 </head>
 <body>
@@ -106,13 +130,16 @@
         <label for="inputText">チェックする文章</label>
         <textarea id="inputText" placeholder="ここに文章を入力してください。"></textarea>
 
-        <button id="checkBtn" class="primary-btn" onclick="analyzeText()" disabled>辞書データを読み込み中...</button>
+        <div class="edit-tools"><button id="copyText">本文をコピー</button><button id="undo" disabled>変換を元に戻す</button></div>
+        <div id="feedback" role="status"></div>
+        <p id="dictionary" role="status">辞書を準備中です。読み込み中も未習漢字を確認できます。</p>
+        <button id="checkBtn" class="primary-btn" onclick="analyzeText()">チェック実行</button>
     </div>
 
     <div class="panel">
         <button id="batchBtn" class="batch-btn" onclick="openBatchModal()">リストを確認して一括ひらがな変換</button>
-        <label>チェック結果</label>
-        <div id="resultBox" class="result-box">左の「チェック実行」を押すと結果が表示されます。</div>
+        <h2 style="font-size:1.1rem">チェック結果</h2><p id="summary" role="status"></p>
+        <div id="resultBox" class="result-box">「チェック実行」を押すと結果が表示されます。</div>
     </div>
 </div>
 
@@ -157,21 +184,21 @@
     let tokenizer = null;
 
     window.onload = function() {
-        const checkBtn = document.getElementById('checkBtn');
         try {
             kuromoji.builder({ dicPath: "https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict" }).build(function (err, _tokenizer) {
                 if (err) {
                     console.error("辞書の読み込みに失敗しました:", err);
-                    checkBtn.innerText = "辞書読み込みエラー（再読み込みしてください）";
+                    document.getElementById("dictionary").textContent = "辞書を読み込めませんでした。漢字のチェックと手入力での変換は使えます。";
                     return;
                 }
                 tokenizer = _tokenizer;
-                checkBtn.innerText = "チェック実行";
-                checkBtn.disabled = false;
+                document.getElementById("dictionary").textContent = "読みの候補は文脈に合うか確認してから変換してください。";
+                for (const item of unlearnedWordList) item.suggestion = getReadingSuggestion(item.original);
+
             });
         } catch (err) {
             console.error("辞書の初期化に失敗しました:", err);
-            checkBtn.innerText = "辞書読み込みエラー（再読み込みしてください）";
+            document.getElementById("dictionary").textContent = "辞書を読み込めませんでした。漢字のチェックと手入力での変換は使えます。";
         }
     };
 
@@ -220,7 +247,61 @@
     }
 
     // --- メイン解析処理 ---
+    const byId = id => document.getElementById(id);
+    const source = byId('inputText');
+    const undo = byId('undo');
+    let previous = null;
+    function saveChange(text) {
+        if (source.value === text) return;
+        previous = source.value;
+        source.value = text;
+        undo.disabled = false;
+        byId('feedback').textContent = '本文を更新しました。直前の変換を元に戻せます。';
+    }
+    undo.onclick = () => {
+        if (previous === null) return;
+        source.value = previous;
+        previous = null;
+        undo.disabled = true;
+        analyzeText();
+        byId('feedback').textContent = '変換前の本文に戻しました。';
+    };
+    byId('copyText').onclick = async () => {
+        if (!source.value) { byId('feedback').textContent='本文を入力してください。'; return; }
+        try {
+            await navigator.clipboard.writeText(source.value);
+            byId('feedback').textContent='本文をコピーしました。';
+        } catch {
+            source.focus();
+            source.select();
+            byId('feedback').textContent='本文を選択しました。端末のコピー操作を使ってください。';
+        }
+    };
+    for (const field of [source, byId('grade'), byId('includeCurrent'), byId('whitelist')]) {
+        field.addEventListener('input', () => {
+            if (field === source) { previous = null; undo.disabled = true; }
+            closeTooltip();
+            closeBatchModal();
+            unlearnedWordList = [];
+            byId('batchBtn').style.display='none';
+            byId('summary').textContent='';
+            byId('feedback').textContent='';
+            byId('resultBox').textContent='「チェック実行」で最新の結果を表示します。';
+        });
+    }
+    document.addEventListener('keydown', e => {
+        if (e.target.matches('.unlearned') && ['Enter',' '].includes(e.key)) {
+            e.preventDefault();
+            e.target.click();
+        }
+        if (e.key === 'Escape') { closeTooltip(); closeBatchModal(); }
+    });
     function analyzeText() {
+        const readings = new Map();
+        function reading(word) {
+            if (!readings.has(word)) readings.set(word, getReadingSuggestion(word));
+            return readings.get(word);
+        }
         const targetGrade = parseInt(document.getElementById('grade').value);
         const includeCurrent = document.getElementById('includeCurrent').checked;
         const whitelistText = document.getElementById('whitelist').value;
@@ -253,7 +334,7 @@
             } else {
                 if (currentWord !== "") {
                     let id = unlearnedWordList.length;
-                    let suggestion = getReadingSuggestion(currentWord);
+                    let suggestion = reading(currentWord);
                     let ctx = getContext(inputText, currentStartIdx, i);
                     
                     unlearnedWordList.push({ 
@@ -261,7 +342,7 @@
                         start: currentStartIdx, end: i,
                         contextBefore: ctx.before, contextAfter: ctx.after
                     });
-                    highlightedHTML += `<span class="unlearned" id="unlearned-${id}" onclick="openTooltip(this, ${id}, event)">${currentWord}</span>`;
+                    highlightedHTML += `<span role="button" tabindex="0" class="unlearned" id="unlearned-${id}" onclick="openTooltip(this, ${id}, event)">${currentWord}</span>`;
                     currentWord = "";
                 }
                 
@@ -276,7 +357,7 @@
         
         if (currentWord !== "") {
             let id = unlearnedWordList.length;
-            let suggestion = getReadingSuggestion(currentWord);
+            let suggestion = reading(currentWord);
             let ctx = getContext(inputText, currentStartIdx, inputText.length);
 
             unlearnedWordList.push({ 
@@ -284,9 +365,11 @@
                 start: currentStartIdx, end: inputText.length,
                 contextBefore: ctx.before, contextAfter: ctx.after
             });
-            highlightedHTML += `<span class="unlearned" id="unlearned-${id}" onclick="openTooltip(this, ${id}, event)">${currentWord}</span>`;
+            highlightedHTML += `<span role="button" tabindex="0" class="unlearned" id="unlearned-${id}" onclick="openTooltip(this, ${id}, event)">${currentWord}</span>`;
         }
 
+        byId('summary').textContent = !inputText.trim() ? '本文を入力してください。' :
+            unlearnedWordList.length ? '未習漢字を含む箇所が' + unlearnedWordList.length + '件あります。色のついた文字を選ぶと個別に直せます。' : '未習漢字は見つかりませんでした。';
         resultBox.innerHTML = highlightedHTML || "結果がここに表示されます。";
         
         const batchBtn = document.getElementById('batchBtn');
@@ -309,14 +392,21 @@
             let tr = document.createElement('tr');
             tr.innerHTML = `
                 <td>
-                    <span class="context-text">${item.contextBefore}</span>
-                    <strong class="target-text">${item.original}</strong>
-                    <span class="context-text">${item.contextAfter}</span>
+                    <span class="context-text"></span>
+                    <strong class="target-text"></strong>
+                    <span class="context-text"></span>
                 </td>
                 <td>
-                    <input type="text" id="batch-input-${item.id}" value="${item.suggestion}" placeholder="修正したいひらがなを入力">
+                    <input type="text" id="batch-input-${item.id}" value="" placeholder="修正したいひらがなを入力">
                 </td>
             `;
+            const context = tr.querySelectorAll('.context-text');
+            context[0].textContent = item.contextBefore;
+            context[1].textContent = item.contextAfter;
+            tr.querySelector('strong').textContent = item.original;
+            const input = tr.querySelector('input');
+            input.value = item.suggestion;
+            input.setAttribute('aria-label', item.original + 'の読み');
             batchTableBody.appendChild(tr);
         });
 
@@ -341,7 +431,7 @@
             }
         });
 
-        document.getElementById('inputText').value = text;
+        saveChange(text);
         closeBatchModal();
         analyzeText();
     }
@@ -367,6 +457,9 @@
         tooltip.style.left = (rect.left + window.scrollX) + 'px';
         tooltip.style.top = (rect.bottom + window.scrollY + 8) + 'px';
         tooltip.style.display = 'block';
+        tooltip.style.left = window.scrollX + Math.max(12, Math.min(rect.left, innerWidth - tooltip.offsetWidth - 12)) + 'px';
+        if (rect.bottom + tooltip.offsetHeight + 12 > innerHeight && rect.top > tooltip.offsetHeight + 12)
+            tooltip.style.top = window.scrollY + rect.top - tooltip.offsetHeight - 8 + 'px';
         
         replacementInput.focus();
         event.stopPropagation();
@@ -386,7 +479,7 @@
             let text = document.getElementById('inputText').value;
             text = text.substring(0, item.start) + newValue + text.substring(item.end);
             
-            document.getElementById('inputText').value = text;
+            saveChange(text);
             analyzeText();
         }
         closeTooltip();
@@ -399,7 +492,7 @@
     });
 
     replacementInput.addEventListener('keypress', function (e) {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing) {
             replaceSingleKanji();
             e.preventDefault();
         }
